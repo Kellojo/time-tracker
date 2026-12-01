@@ -36,6 +36,9 @@
 	/* Calendar heatmap: tracked time tints days with --heat, time past the target with --overtime. */
 	--heat: oklch(0.627 0.194 149.214);
 	--overtime: oklch(0.666 0.179 58.318);
+	/* Days off paid from overtime. */
+	--dayoff: oklch(0.606 0.25 292.717);
+	--dayoff-foreground: oklch(0.491 0.27 292.581);
 }
 
 .dark {
@@ -65,12 +68,16 @@
 	--ring: oklch(0.56 0.006 60);
 	--heat: oklch(0.696 0.17 162.48);
 	--overtime: oklch(0.769 0.188 70.08);
+	--dayoff: oklch(0.702 0.183 293.541);
+	--dayoff-foreground: oklch(0.811 0.111 293.571);
 }
 
 @theme inline {
 	--font-sans: 'Inter Variable', sans-serif;
 	--color-heat: var(--heat);
 	--color-overtime: var(--overtime);
+	--color-dayoff: var(--dayoff);
+	--color-dayoff-foreground: var(--dayoff-foreground);
 	--color-ring: var(--ring);
 	--color-input: var(--input);
 	--color-border: var(--border);

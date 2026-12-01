@@ -9,8 +9,10 @@ import { z } from 'zod';
 import type { Principal } from '$lib/server/auth';
 import {
 	getTimerStatus,
+	removeDayOff,
 	removeOfficeDay,
 	setDayMinutes,
+	setDayOff,
 	setOfficeDay,
 	startTimer,
 	stopTimer
@@ -18,6 +20,7 @@ import {
 import {
 	getDaySummary,
 	getMonthSummary,
+	getOvertimeBalance,
 	getWeekSummary,
 	getYearSummary
 } from '$lib/server/tracker';
@@ -25,9 +28,11 @@ import type { Scope } from '$lib/scopes';
 import {
 	DAILY_TARGET_MINUTES,
 	MONTH_RE,
+	formatTimeOff,
 	formatClock,
 	formatMinutes,
 	formatSignedMinutes,
+	isWeekend,
 	parseIsoDate,
 	todayIso
 } from '$lib/time';
@@ -37,6 +42,7 @@ const SERVER_INFO = { name: 'time-tracker', version: __VERSION__ || '0.0.0' };
 const INSTRUCTIONS = `Time Tracker records how many minutes a person worked per calendar day, plus a live timer and office days.
 Days are local dates in YYYY-MM-DD format; "today" is the server's local date (get_timer_status returns it).
 The daily target is ${DAILY_TARGET_MINUTES / 60} hours on weekdays; balances show time worked beyond that target (weekend time counts fully).
+A weekday with nothing tracked is neutral (vacation, holiday, sick) unless it is time is taken off from overtime (set_day_off), which subtracts the time taken off from the balance.
 Use set_day_hours to correct or backfill a day; it replaces that day's total rather than adding to it.`;
 
 const dateSchema = z
@@ -47,6 +53,12 @@ const dateSchema = z
 
 function result(text: string, structured: Record<string, unknown>): CallToolResult {
 	return { content: [{ type: 'text', text }], structuredContent: structured };
+}
+
+/** ` (half day off)` for list lines, or '' when the day isn't (partly) off. */
+function offLabel(daysOff: Array<{ day: string; minutes: number }>, day: string) {
+	const off = daysOff.find((d) => d.day === day);
+	return off ? ` (${formatTimeOff(off.minutes).toLowerCase()} off)` : '';
 }
 
 function failure(text: string): CallToolResult {
@@ -86,7 +98,10 @@ export function createMcpServer(principal: Principal) {
 			},
 			async ({ date }) => {
 				const day = getDaySummary(userId, date ?? todayIso());
-				const text = `${day.day}: ${formatMinutes(day.totalMinutesEffective)} tracked${day.officeDay ? ', office day' : ''}.`;
+				const off = day.dayOffMinutes
+					? `, ${formatTimeOff(day.dayOffMinutes).toLowerCase()} off from overtime`
+					: '';
+				const text = `${day.day}: ${formatMinutes(day.totalMinutesEffective)} tracked${day.officeDay ? ', office day' : ''}${off}.`;
 				return result(text, day);
 			}
 		);
@@ -106,7 +121,7 @@ export function createMcpServer(principal: Principal) {
 				const week = getWeekSummary(userId, date ? parseIsoDate(date)! : new Date());
 				const lines = week.days.map(
 					(d) =>
-						`- ${d.day}: ${formatMinutes(d.totalMinutesEffective)}${week.officeDays.includes(d.day) ? ' (office)' : ''}`
+						`- ${d.day}: ${formatMinutes(d.totalMinutesEffective)}${week.officeDays.includes(d.day) ? ' (office)' : ''}${offLabel(week.daysOff, d.day)}`
 				);
 				const text = [
 					`Week ${week.weekStart} to ${week.weekEnd}: ${formatMinutes(week.weekTotalMinutesEffective)} total, balance ${formatSignedMinutes(week.weekBalanceMinutes)}.`,
@@ -135,10 +150,11 @@ export function createMcpServer(principal: Principal) {
 				const summary = getMonthSummary(userId, year, monthNumber - 1);
 				const lines = summary.days.map(
 					(d) =>
-						`- ${d.day}: ${formatMinutes(d.totalMinutesEffective)}${summary.officeDays.includes(d.day) ? ' (office)' : ''}`
+						`- ${d.day}: ${formatMinutes(d.totalMinutesEffective)}${summary.officeDays.includes(d.day) ? ' (office)' : ''}${offLabel(summary.daysOff, d.day)}`
 				);
+				const tracked = summary.days.filter((d) => d.totalMinutesEffective > 0).length;
 				const text = [
-					`${summary.month}: ${summary.totalHuman} over ${summary.days.length} tracked days, ${summary.officeDaysCount} office days, balance ${formatSignedMinutes(summary.balanceMinutes)}.`,
+					`${summary.month}: ${summary.totalHuman} over ${tracked} tracked days, ${summary.officeDaysCount} office days, ${summary.daysOff.length} days off, balance ${formatSignedMinutes(summary.balanceMinutes)}.`,
 					...lines
 				].join('\n');
 				return result(text, summary);
@@ -157,8 +173,25 @@ export function createMcpServer(principal: Principal) {
 			},
 			async ({ year }) => {
 				const summary = getYearSummary(userId, year ?? new Date().getFullYear());
-				const text = `${summary.year}: ${formatMinutes(summary.yearTotalMinutesEffective)} tracked, ${summary.officeDaysCount} office days.`;
+				const text = `${summary.year}: ${formatMinutes(summary.yearTotalMinutesEffective)} tracked, ${summary.officeDaysCount} office days, ${summary.daysOff.length} days off.`;
 				return result(text, summary);
+			}
+		);
+
+		server.registerTool(
+			'get_overtime_balance',
+			{
+				title: 'Get overtime balance',
+				description:
+					'All-time overtime balance up to today, and what is left after planned days off.',
+				annotations: { readOnlyHint: true }
+			},
+			async () => {
+				const balance = getOvertimeBalance(userId);
+				const planned = balance.plannedDaysOff.length
+					? ` After planned time off (${balance.plannedDaysOff.map((d) => `${d.day}: ${formatTimeOff(d.minutes).toLowerCase()}`).join(', ')}): ${balance.balanceAfterPlannedHuman}.`
+					: '';
+				return result(`Overtime balance: ${balance.balanceHuman}.${planned}`, balance);
 			}
 		);
 	}
@@ -243,12 +276,54 @@ export function createMcpServer(principal: Principal) {
 			},
 			async ({ date, office }) => {
 				const day = date ?? todayIso();
-				if (office) setOfficeDay(userId, day);
-				else removeOfficeDay(userId, day);
+				if (office && !setOfficeDay(userId, day)) {
+					return failure(`${day} is a day off. Cancel the day off first.`);
+				}
+				if (!office) removeOfficeDay(userId, day);
 				return result(`${day} ${office ? 'marked' : 'unmarked'} as office day.`, {
 					day,
 					officeDay: office
 				});
+			}
+		);
+	}
+
+	if (can('time-off:write')) {
+		server.registerTool(
+			'set_day_off',
+			{
+				title: 'Set day off',
+				description:
+					"Take a weekday off paid from the overtime balance, or cancel it. A full day takes the whole daily target off the balance; pass minutes for part of a day (e.g. 240 for a half day), which also lowers that day's target. Not for vacation or public holidays: leave those days empty.",
+				inputSchema: {
+					date: dateSchema,
+					dayOff: z.boolean().default(true).describe('true to take time off, false to cancel.'),
+					minutes: z
+						.number()
+						.int()
+						.min(1)
+						.max(DAILY_TARGET_MINUTES)
+						.default(DAILY_TARGET_MINUTES)
+						.describe('How much of the day to take off. Defaults to a full day.')
+				},
+				annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+			},
+			async ({ date, dayOff, minutes }) => {
+				if (dayOff) {
+					if (isWeekend(parseIsoDate(date)!)) {
+						return failure('Days off can only be taken on weekdays.');
+					}
+					if (!setDayOff(userId, date, minutes)) {
+						return failure(`${date} is an office day. Unmark it first.`);
+					}
+				} else {
+					removeDayOff(userId, date);
+				}
+				const balance = getOvertimeBalance(userId);
+				return result(
+					`${date}: ${dayOff ? `${formatTimeOff(minutes).toLowerCase()} off` : 'time off cancelled'}. Overtime balance after planned time off: ${balance.balanceAfterPlannedHuman}.`,
+					{ day: date, dayOff, minutes: dayOff ? minutes : 0, balance }
+				);
 			}
 		);
 	}

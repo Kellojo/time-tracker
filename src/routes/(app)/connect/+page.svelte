@@ -30,7 +30,17 @@
 		{ name: 'start_timer', scope: 'timer:start', description: 'Start the live timer' },
 		{ name: 'stop_timer', scope: 'timer:stop', description: 'Stop the timer and book its time' },
 		{ name: 'set_day_hours', scope: 'hours:write', description: 'Replace a day’s booked total' },
-		{ name: 'set_office_day', scope: 'office:write', description: 'Mark or unmark an office day' }
+		{ name: 'set_office_day', scope: 'office:write', description: 'Mark or unmark an office day' },
+		{
+			name: 'get_overtime_balance',
+			scope: 'hours:read',
+			description: 'Overtime balance, incl. planned days off'
+		},
+		{
+			name: 'set_day_off',
+			scope: 'time-off:write',
+			description: 'Take or cancel a day off from overtime'
+		}
 	];
 </script>
 

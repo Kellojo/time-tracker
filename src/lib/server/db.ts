@@ -40,6 +40,17 @@ function createDb() {
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
 
+    -- Weekdays taken off against the overtime balance.
+    CREATE TABLE IF NOT EXISTS days_off (
+      user_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      -- Time taken off: the whole daily target for a full day, less for e.g. a half day.
+      minutes INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, day),
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+
     CREATE TABLE IF NOT EXISTS active_timers (
       user_id TEXT PRIMARY KEY,
       started_at_epoch INTEGER NOT NULL,
@@ -325,13 +336,18 @@ export function stopTimer(userId: string, day: string) {
 	return tx();
 }
 
+/** Marks an office day. Returns false, changing nothing, when the day is a day off. */
 export function setOfficeDay(userId: string, day: string) {
 	const db = getDb();
-	db.prepare('INSERT OR IGNORE INTO office_days (user_id, day, created_at) VALUES (?, ?, ?)').run(
-		userId,
-		day,
-		new Date().toISOString()
-	);
+	return db.transaction(() => {
+		if (isDayOff(userId, day)) return false;
+		db.prepare('INSERT OR IGNORE INTO office_days (user_id, day, created_at) VALUES (?, ?, ?)').run(
+			userId,
+			day,
+			new Date().toISOString()
+		);
+		return true;
+	})();
 }
 
 export function removeOfficeDay(userId: string, day: string) {
@@ -373,4 +389,68 @@ export function isOfficeDay(userId: string, day: string) {
 		.get(userId, day);
 
 	return !!row;
+}
+
+export type DayOff = { day: string; minutes: number };
+
+/**
+ * Takes (part of) a day off from overtime, or changes how much. Returns false, changing
+ * nothing, when it is an office day.
+ */
+export function setDayOff(userId: string, day: string, minutes: number) {
+	const db = getDb();
+	return db.transaction(() => {
+		if (isOfficeDay(userId, day)) return false;
+		db.prepare(
+			`INSERT INTO days_off (user_id, day, minutes, created_at) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(user_id, day) DO UPDATE SET minutes = excluded.minutes`
+		).run(userId, day, Math.floor(minutes), new Date().toISOString());
+		return true;
+	})();
+}
+
+export function removeDayOff(userId: string, day: string) {
+	const db = getDb();
+	db.prepare('DELETE FROM days_off WHERE user_id = ? AND day = ?').run(userId, day);
+}
+
+/** Minutes taken off on a day, 0 when none. */
+export function getDayOffMinutes(userId: string, day: string) {
+	const db = getDb();
+	const row = db
+		.prepare('SELECT minutes FROM days_off WHERE user_id = ? AND day = ?')
+		.get(userId, day) as { minutes: number } | undefined;
+	return row?.minutes ?? 0;
+}
+
+export function isDayOff(userId: string, day: string) {
+	return getDayOffMinutes(userId, day) > 0;
+}
+
+export function getDaysOffBetween(userId: string, startDay: string, endDay: string): DayOff[] {
+	const db = getDb();
+	return db
+		.prepare(
+			'SELECT day, minutes FROM days_off WHERE user_id = ? AND day >= ? AND day <= ? ORDER BY day'
+		)
+		.all(userId, startDay, endDay) as DayOff[];
+}
+
+/** Every booked day and every day off, for the all-time overtime balance. */
+export function getBalanceInputs(userId: string) {
+	const db = getDb();
+	const totals = db
+		.prepare('SELECT day, total_minutes FROM day_totals WHERE user_id = ?')
+		.all(userId) as Array<{ day: string; total_minutes: number }>;
+	const daysOff = db
+		.prepare('SELECT day, minutes FROM days_off WHERE user_id = ? ORDER BY day')
+		.all(userId) as DayOff[];
+
+	return {
+		booked: Object.fromEntries(totals.map((row) => [row.day, row.total_minutes])),
+		daysOff: Object.fromEntries(daysOff.map((row) => [row.day, row.minutes])) as Record<
+			string,
+			number
+		>
+	};
 }

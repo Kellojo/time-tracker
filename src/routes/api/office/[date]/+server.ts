@@ -21,7 +21,15 @@ export const PUT: RequestHandler = async (event) => {
 		);
 	}
 
-	setOfficeDay(userId, day);
+	if (!setOfficeDay(userId, day)) {
+		return json(
+			{
+				data: null,
+				error: { code: 'CONFLICT', message: 'This day is a day off. Cancel the day off first.' }
+			},
+			{ status: 409 }
+		);
+	}
 
 	return json({
 		data: { day, officeDay: true },

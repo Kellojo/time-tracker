@@ -6,12 +6,17 @@ export const SCOPES = [
 	{
 		key: 'hours:read',
 		label: 'Read hours',
-		description: 'Read tracked time, timer status and office days.'
+		description: 'Read tracked time, timer status, office days, days off and the overtime balance.'
 	},
 	{ key: 'hours:write', label: 'Edit hours', description: 'Set the tracked total of a day.' },
 	{ key: 'timer:start', label: 'Start timer', description: 'Start the live timer.' },
 	{ key: 'timer:stop', label: 'Stop timer', description: 'Stop the live timer and book its time.' },
-	{ key: 'office:write', label: 'Office days', description: 'Mark or unmark office days.' }
+	{ key: 'office:write', label: 'Office days', description: 'Mark or unmark office days.' },
+	{
+		key: 'time-off:write',
+		label: 'Days off',
+		description: 'Take or cancel days off paid from overtime.'
+	}
 ] as const;
 
 export type Scope = (typeof SCOPES)[number]['key'];

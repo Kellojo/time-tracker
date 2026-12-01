@@ -8,6 +8,8 @@ A simple self-hosted time tracking app built with SvelteKit.
 - Edit daily totals manually
 - View monthly totals
 - Mark office days
+- Take time off from overtime: full days, half days or any number of hours,
+  with an all-time overtime balance (planned days off included)
 - Create personal API keys with scoped access
 - Use API keys to:
   - start or stop the timer
@@ -116,7 +118,8 @@ The app is an [MCP](https://modelcontextprotocol.io) server at `<BETTER_AUTH_URL
 your deployment.
 
 Tools: `get_timer_status`, `get_day`, `get_week`, `get_month`, `get_year`,
-`start_timer`, `stop_timer`, `set_day_hours`, `set_office_day`. A client only sees
+`get_overtime_balance`, `start_timer`, `stop_timer`, `set_day_hours`, `set_office_day`,
+`set_day_off`. A client only sees
 the tools its credential has scopes for.
 
 ### Option A: API key (works with Chatty)
@@ -137,7 +140,7 @@ In Pocket ID (v2.x):
 1. Turn on the **APIs** feature, then create an API under **Administration → APIs**
    with the resource `<BETTER_AUTH_URL>/mcp`.
 2. Add the permissions `hours:read`, `hours:write`, `timer:start`, `timer:stop`,
-   `office:write`.
+   `office:write`, `time-off:write`.
 3. Allow clients, either:
    - **Self-registering MCP clients** (Client ID Metadata Documents): turn on the
      feature, add the client's metadata URL to **Allowed metadata document URLs**,

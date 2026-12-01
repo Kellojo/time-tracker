@@ -45,10 +45,26 @@ export function weekDaysOf(date: Date): string[] {
 	});
 }
 
-/** Minutes worked beyond the daily target: weekends count fully, untracked weekdays not at all. */
-export function extraMinutesForDay(date: Date, minutes: number): number {
+/**
+ * Minutes worked beyond the daily target. Weekends count fully. An untracked weekday counts
+ * nothing (vacation, public holiday, sick).
+ *
+ * Time off taken from overtime (`minutesOff`: a full day is the whole
+ * target, a half day half of it) is paid from the balance and lowers that day's target by the
+ * same amount; the rest of the day then counts like any other weekday.
+ */
+export function extraMinutesForDay(date: Date, minutes: number, minutesOff = 0): number {
 	if (isWeekend(date)) return minutes;
-	return minutes >= 1 ? minutes - DAILY_TARGET_MINUTES : 0;
+	const off = Math.min(Math.max(0, minutesOff), DAILY_TARGET_MINUTES);
+	const worked = minutes >= 1 ? minutes - (DAILY_TARGET_MINUTES - off) : 0;
+	return worked - off;
+}
+
+/** `Full day`, `Half day` or e.g. `2h` for an amount of time off. */
+export function formatTimeOff(minutes: number): string {
+	if (minutes >= DAILY_TARGET_MINUTES) return 'Full day';
+	if (minutes === DAILY_TARGET_MINUTES / 2) return 'Half day';
+	return formatMinutes(minutes);
 }
 
 /** `5h 30m`, `5h`, `30m` or `0m`. */

@@ -3,6 +3,7 @@
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import BuildingIcon from '@lucide/svelte/icons/building';
+	import HourglassIcon from '@lucide/svelte/icons/hourglass';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import {
@@ -10,6 +11,7 @@
 		extraMinutesForDay,
 		formatMinutes,
 		formatSignedMinutes,
+		formatTimeOff,
 		parseIsoDate,
 		toIsoDate
 	} from '$lib/time';
@@ -22,6 +24,7 @@
 		selected,
 		minutesFor,
 		isOffice,
+		minutesOffFor,
 		onselect,
 		onmonthchange,
 		class: className
@@ -33,6 +36,8 @@
 		selected: string;
 		minutesFor: (day: string) => number;
 		isOffice: (day: string) => boolean;
+		/** Minutes taken off from overtime, 0 when none. */
+		minutesOffFor: (day: string) => number;
 		onselect: (day: string) => void;
 		onmonthchange: (year: number, month: number) => void;
 		class?: string;
@@ -40,7 +45,15 @@
 
 	const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-	type Cell = { iso: string; date: Date; inMonth: boolean; minutes: number; office: boolean };
+	type Cell = {
+		iso: string;
+		date: Date;
+		inMonth: boolean;
+		minutes: number;
+		office: boolean;
+		/** Minutes taken off from overtime; 0 on weekends. */
+		dayOff: number;
+	};
 
 	const weeks = $derived.by(() => {
 		// Whole Monday–Sunday weeks covering the month, spilling into its neighbours.
@@ -56,21 +69,25 @@
 					date,
 					inMonth: date.getMonth() === month,
 					minutes: minutesFor(iso),
-					office: isOffice(iso)
+					office: isOffice(iso),
+					dayOff: date.getDay() === 0 || date.getDay() === 6 ? 0 : minutesOffFor(iso)
 				};
 			})
 		);
 	});
 
+	const cellBalance = (cell: Cell) => extraMinutesForDay(cell.date, cell.minutes, cell.dayOff);
+	// Up to today, like the overall balance: planned days off haven't been spent yet.
 	const weekBalance = (week: Cell[]) =>
-		week.reduce((sum, cell) => sum + extraMinutesForDay(cell.date, cell.minutes), 0);
+		week.filter((c) => c.iso <= today).reduce((sum, cell) => sum + cellBalance(cell), 0);
 
 	const monthCells = $derived(weeks.flat().filter((c) => c.inMonth));
 	const monthTotal = $derived(monthCells.reduce((sum, c) => sum + c.minutes, 0));
 	const monthBalance = $derived(
-		monthCells.reduce((sum, c) => sum + extraMinutesForDay(c.date, c.minutes), 0)
+		monthCells.filter((c) => c.iso <= today).reduce((sum, c) => sum + cellBalance(c), 0)
 	);
 	const monthOffice = $derived(monthCells.filter((c) => c.office).length);
+	const monthTimeOff = $derived(monthCells.reduce((sum, c) => sum + c.dayOff, 0));
 	const monthLabel = $derived(
 		new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
 	);
@@ -195,13 +212,18 @@
 			<span>
 				<span class={cn('font-medium', balanceClass(monthBalance))}
 					>{formatSignedMinutes(monthBalance)}</span
-				> balance
+				> this month
 			</span>
 			<span
 				><span class="font-medium text-foreground">{monthOffice}</span> office {monthOffice === 1
 					? 'day'
 					: 'days'}</span
 			>
+			{#if monthTimeOff > 0}
+				<span
+					><span class="font-medium text-foreground">{formatMinutes(monthTimeOff)}</span> time off</span
+				>
+			{/if}
 		</p>
 		<div
 			class="grid grid-cols-[repeat(7,minmax(0,1fr))_minmax(2.5rem,0.9fr)] gap-1 sm:gap-1.5"
@@ -230,7 +252,7 @@
 			{#each weeks as week (week[0].iso)}
 				{@const balance = weekBalance(week)}
 				{@const future = week[0].iso > today}
-				{@const empty = week.every((c) => c.minutes <= 0)}
+				{@const empty = week.every((c) => c.minutes <= 0 && c.dayOff === 0)}
 				<div class="contents" role="row">
 					{#each week as cell (cell.iso)}
 						{@const isToday = cell.iso === today}
@@ -244,12 +266,15 @@
 							tabindex={cell.iso === focusIso ? 0 : -1}
 							aria-selected={isSelected}
 							aria-current={isToday ? 'date' : undefined}
-							aria-label={`${cell.date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}: ${cell.minutes > 0 ? formatMinutes(cell.minutes) : 'nothing'} tracked${cell.office ? ', office day' : ''}`}
+							aria-label={`${cell.date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}: ${cell.minutes > 0 ? formatMinutes(cell.minutes) : 'nothing'} tracked${cell.office ? ', office day' : ''}${cell.dayOff > 0 ? `, ${formatTimeOff(cell.dayOff).toLowerCase()} off from overtime (${formatSignedMinutes(cellBalance(cell))})` : ''}`}
 							onclick={() => onselect(cell.iso)}
 							style={cellStyle(cell.minutes, !cell.inMonth)}
 							class={cn(
 								'group relative flex h-12 min-w-0 flex-col items-start justify-between overflow-hidden rounded-xl p-1.5 text-left transition-[box-shadow,background-color,opacity] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card sm:aspect-[1.1] sm:h-auto sm:p-2',
-								cell.minutes <= 0 && 'bg-muted/40 hover:bg-muted',
+								cell.minutes <= 0 && cell.dayOff === 0 && 'bg-muted/40 hover:bg-muted',
+								cell.minutes <= 0 &&
+									cell.dayOff > 0 &&
+									(cell.inMonth ? 'bg-dayoff/12 hover:bg-dayoff/18' : 'bg-dayoff/6'),
 								cell.minutes > 0 && 'hover:brightness-95 dark:hover:brightness-110',
 								!cell.inMonth && 'text-muted-foreground',
 								isSelected && 'ring-2 ring-foreground/80'
@@ -265,7 +290,16 @@
 								>
 									{cell.date.getDate()}
 								</span>
-								{#if cell.office}
+								{#if cell.dayOff > 0}
+									<HourglassIcon
+										class="size-3.5 text-dayoff-foreground max-sm:hidden"
+										aria-hidden="true"
+									/>
+									<span
+										class="absolute top-1 right-1 size-1.5 rounded-full bg-dayoff sm:hidden"
+										aria-hidden="true"
+									></span>
+								{:else if cell.office}
 									<BuildingIcon
 										class="size-3.5 text-info-foreground max-sm:hidden"
 										aria-hidden="true"
@@ -277,12 +311,22 @@
 									></span>
 								{/if}
 							</span>
-							{#if cell.minutes > 0}
+							{#if cell.minutes > 0 || cell.dayOff > 0}
 								<span
-									class="text-[0.65rem] leading-none font-medium tracking-tight tabular sm:text-xs sm:tracking-normal"
+									class="flex w-full items-baseline justify-between gap-1 text-[0.65rem] leading-none font-medium tracking-tight tabular sm:text-xs sm:tracking-normal"
 								>
-									<span class="sm:hidden">{compact(cell.minutes)}</span>
-									<span class="max-sm:hidden">{formatMinutes(cell.minutes)}</span>
+									{#if cell.minutes > 0}
+										<span>
+											<span class="sm:hidden">{compact(cell.minutes)}</span>
+											<span class="max-sm:hidden">{formatMinutes(cell.minutes)}</span>
+										</span>
+									{/if}
+									{#if cell.dayOff > 0 && cellBalance(cell) < 0}
+										<!-- What the day off takes from the balance. Phones only have room for one value. -->
+										<span class={cn('text-dayoff-foreground', cell.minutes > 0 && 'max-sm:hidden')}
+											>{signedCompact(cellBalance(cell))}</span
+										>
+									{/if}
 								</span>
 							{/if}
 							{#if over}
@@ -332,6 +376,13 @@
 					class="size-1.5 rounded-full bg-info sm:hidden"
 					aria-hidden="true"
 				></span>Office day</span
+			>
+			<span class="flex items-center gap-1.5"
+				><HourglassIcon
+					class="size-3 text-dayoff-foreground max-sm:hidden"
+					aria-hidden="true"
+				/><span class="size-1.5 rounded-full bg-dayoff sm:hidden" aria-hidden="true"></span>Day off
+				from overtime</span
 			>
 		</div>
 	</Card.Content>

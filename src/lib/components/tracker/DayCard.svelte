@@ -1,12 +1,19 @@
 <script lang="ts">
 	import BuildingIcon from '@lucide/svelte/icons/building';
+	import HourglassIcon from '@lucide/svelte/icons/hourglass';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { Label } from '$lib/components/ui/label/index.js';
 	import { Switch } from '$lib/components/ui/switch/index.js';
 	import { untrack } from 'svelte';
-	import { DAILY_TARGET_MINUTES, formatMinutes, parseDuration } from '$lib/time';
+	import {
+		DAILY_TARGET_MINUTES,
+		formatMinutes,
+		formatSignedMinutes,
+		formatTimeOff,
+		parseDuration
+	} from '$lib/time';
 	import { cn } from '$lib/utils.js';
 
 	let {
@@ -16,9 +23,14 @@
 		minutes,
 		storedMinutes,
 		officeDay,
+		minutesOff,
+		markerPending,
+		overtimeBalance,
+		balanceAfterPlanned,
 		saving,
 		onsave,
-		onofficechange
+		onofficechange,
+		ondayoffchange
 	}: {
 		date: Date;
 		isToday: boolean;
@@ -28,22 +40,71 @@
 		/** Booked minutes, what the editor changes. */
 		storedMinutes: number;
 		officeDay: boolean;
+		/** Minutes taken off against the overtime balance, 0 when none. */
+		minutesOff: number;
+		/** An office / day-off change is being saved. */
+		markerPending: boolean;
+		/** All-time overtime balance up to today. */
+		overtimeBalance: number;
+		/** The balance once every planned (future) day off is taken. */
+		balanceAfterPlanned: number;
 		saving: boolean;
 		onsave: (minutes: number) => Promise<boolean>;
 		onofficechange: (office: boolean) => void;
+		/** Take `minutes` off from overtime; 0 cancels. */
+		ondayoffchange: (minutes: number) => void;
 	} = $props();
 
 	const label = $derived(
 		date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
 	);
 	const isWeekend = $derived(date.getDay() === 0 || date.getDay() === 6);
-	const overtime = $derived(Math.max(0, minutes - DAILY_TARGET_MINUTES));
+	/** Time off paid from overtime; it lowers the day's target by the same amount. */
+	const off = $derived(isWeekend ? 0 : Math.min(minutesOff, DAILY_TARGET_MINUTES));
+	const dayOff = $derived(off > 0);
+	const target = $derived(DAILY_TARGET_MINUTES - off);
+	const overtime = $derived(Math.max(0, minutes - target));
 	const running = $derived(Math.max(0, minutes - storedMinutes));
-	// One track: it spans the target, or the whole day once past it (overtime fills the end).
-	const scale = $derived(Math.max(minutes, DAILY_TARGET_MINUTES));
-	const regularShare = $derived(Math.min(minutes, DAILY_TARGET_MINUTES) / scale);
+	// One track: worked time, then time off, spanning the full day (overtime fills the end).
+	const scale = $derived(Math.max(minutes + off, DAILY_TARGET_MINUTES));
+	const regularShare = $derived(Math.min(minutes, target) / scale);
+	const offShare = $derived(off / scale);
 	const overtimeShare = $derived(overtime / scale);
-	const remaining = $derived(Math.max(0, DAILY_TARGET_MINUTES - minutes));
+	const remaining = $derived(Math.max(0, target - minutes));
+	const dayOffDisabledReason = $derived(
+		isWeekend ? 'Only on weekdays' : officeDay ? 'Unmark the office day first' : ''
+	);
+	const dayOffHint = $derived.by(() => {
+		if (dayOffDisabledReason) return dayOffDisabledReason;
+		if (!dayOff) return 'Paid from your overtime, unlike vacation';
+		return isFuture
+			? `Planned · leaves ${formatSignedMinutes(balanceAfterPlanned)} overtime`
+			: `${formatSignedMinutes(overtimeBalance)} overtime left`;
+	});
+
+	const HALF_DAY = DAILY_TARGET_MINUTES / 2;
+	const amountPresets = [DAILY_TARGET_MINUTES, HALF_DAY];
+	/** A typed amount other than the presets, e.g. `2h`. */
+	let customOff = $state('');
+	let customOffError = $state(false);
+	const isCustomOff = $derived(dayOff && !amountPresets.includes(off));
+
+	$effect(() => {
+		void date.getTime();
+		customOff = isCustomOff ? formatMinutes(off) : '';
+		customOffError = false;
+	});
+
+	function submitCustomOff(event: SubmitEvent) {
+		event.preventDefault();
+		const parsed = parseDuration(customOff);
+		if (parsed === null || parsed < 1 || parsed > DAILY_TARGET_MINUTES) {
+			customOffError = true;
+			return;
+		}
+		customOffError = false;
+		if (parsed !== off) ondayoffchange(parsed);
+	}
 
 	const bookedText = (minutes: number) => (minutes > 0 ? formatMinutes(minutes) : '');
 	let draft = $state(untrack(() => bookedText(storedMinutes)));
@@ -84,6 +145,16 @@
 					<BuildingIcon class="size-3" />Office
 				</span>
 			</Card.Action>
+		{:else if dayOff}
+			<Card.Action>
+				<span
+					class="inline-flex items-center gap-1 rounded-full bg-dayoff/10 px-2 py-0.5 text-xs font-medium text-dayoff-foreground"
+				>
+					<HourglassIcon class="size-3" />{off >= DAILY_TARGET_MINUTES
+						? 'Day off'
+						: `${formatTimeOff(off)} off`}
+				</span>
+			</Card.Action>
 		{/if}
 	</Card.Header>
 	<Card.Content class="flex flex-col gap-5">
@@ -102,10 +173,15 @@
 						<span class="font-medium text-warning-foreground"
 							>+{formatMinutes(overtime)} overtime</span
 						>
-					{:else if minutes > 0 && !isWeekend}
+					{:else if minutes > 0 && !isWeekend && remaining > 0}
 						{formatMinutes(remaining)} to go
-					{:else}
+					{:else if !dayOff}
 						of {formatMinutes(DAILY_TARGET_MINUTES)}
+					{/if}
+					{#if dayOff}
+						<span class="block text-right font-medium text-dayoff-foreground"
+							>−{formatMinutes(off)} from overtime</span
+						>
 					{/if}
 				</p>
 			</div>
@@ -116,12 +192,18 @@
 				aria-valuemin={0}
 				aria-valuemax={DAILY_TARGET_MINUTES}
 				aria-valuenow={Math.min(minutes, DAILY_TARGET_MINUTES)}
-				aria-valuetext={`${formatMinutes(minutes)} of ${formatMinutes(DAILY_TARGET_MINUTES)}${overtime > 0 ? `, ${formatMinutes(overtime)} overtime` : ''}`}
+				aria-valuetext={`${formatMinutes(minutes)} of ${formatMinutes(target)}${overtime > 0 ? `, ${formatMinutes(overtime)} overtime` : ''}${dayOff ? `, ${formatMinutes(off)} taken off from overtime` : ''}`}
 			>
-				<div
-					class="h-full rounded-full bg-heat transition-[width] duration-500 ease-out motion-reduce:transition-none"
-					style:width={`${regularShare * 100}%`}
-				></div>
+				{#if regularShare > 0}
+					<div
+						class="h-full rounded-full bg-heat transition-[width] duration-500 ease-out motion-reduce:transition-none"
+						style:width={`${regularShare * 100}%`}
+					></div>
+				{/if}
+				{#if dayOff}
+					<!-- The part of the day paid from overtime. -->
+					<div class="h-full rounded-full bg-dayoff/45" style:width={`${offShare * 100}%`}></div>
+				{/if}
 				{#if overtime > 0}
 					<div
 						class="h-full flex-1 rounded-full bg-overtime"
@@ -177,7 +259,7 @@
 			>
 				{error ||
 					(isFuture
-						? 'Replaces the booked total, e.g. for planned time off.'
+						? 'Replaces the booked total, e.g. for a planned short day.'
 						: 'Replaces the booked total. A running timer adds on top when stopped.')}
 			</p>
 		</form>
@@ -191,12 +273,91 @@
 				>
 					<BuildingIcon class="size-4" />
 				</span>
-				<span class="flex flex-col">
+				<span class="flex min-w-0 flex-col">
 					<span class="text-sm font-medium">Office day</span>
-					<span class="text-xs text-muted-foreground">Worked on site</span>
+					<span class="text-xs text-muted-foreground"
+						>{dayOff ? 'Cancel the day off first' : 'Worked on site'}</span
+					>
 				</span>
 			</span>
-			<Switch checked={officeDay} onCheckedChange={onofficechange} aria-label="Office day" />
+			<Switch
+				checked={officeDay}
+				disabled={dayOff || markerPending}
+				onCheckedChange={onofficechange}
+				aria-label="Office day"
+			/>
 		</label>
+
+		<div
+			class={cn(
+				'-mt-3 flex flex-col gap-3 rounded-2xl border bg-muted/30 px-3.5 py-3',
+				dayOffDisabledReason && 'opacity-70'
+			)}
+		>
+			<label class="flex items-center justify-between gap-4">
+				<span class="flex min-w-0 items-center gap-3">
+					<span
+						class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-dayoff/10 text-dayoff-foreground"
+					>
+						<HourglassIcon class="size-4" />
+					</span>
+					<span class="flex min-w-0 flex-col">
+						<span class="text-sm font-medium">Day off</span>
+						<span class="text-xs text-muted-foreground tabular" id={`${inputId}-dayoff`}
+							>{dayOffHint}</span
+						>
+					</span>
+				</span>
+				<Switch
+					checked={dayOff}
+					disabled={!!dayOffDisabledReason || markerPending}
+					onCheckedChange={(on) => ondayoffchange(on ? DAILY_TARGET_MINUTES : 0)}
+					aria-label="Day off paid from overtime"
+					aria-describedby={`${inputId}-dayoff`}
+				/>
+			</label>
+
+			{#if dayOff}
+				<form
+					class="flex flex-wrap items-center gap-1.5 pl-11"
+					onsubmit={submitCustomOff}
+					novalidate
+					aria-label="How much of the day to take off"
+				>
+					{#each amountPresets as preset (preset)}
+						<button
+							type="button"
+							class={cn(
+								'h-7 rounded-full border px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+								off === preset && 'border-dayoff/40 bg-dayoff/10 text-dayoff-foreground'
+							)}
+							aria-pressed={off === preset}
+							disabled={markerPending}
+							onclick={() => off !== preset && ondayoffchange(preset)}
+						>
+							{formatTimeOff(preset)}
+						</button>
+					{/each}
+					<Input
+						bind:value={customOff}
+						placeholder="Other, e.g. 2h"
+						autocomplete="off"
+						aria-label="Other amount of time off"
+						aria-invalid={customOffError ? true : undefined}
+						disabled={markerPending}
+						onblur={() => customOff.trim() && submitCustomOff(new SubmitEvent('submit'))}
+						class={cn(
+							'h-7 w-28 rounded-full px-2.5 text-xs tabular',
+							isCustomOff && 'border-dayoff/40 bg-dayoff/10 text-dayoff-foreground'
+						)}
+					/>
+					{#if customOffError}
+						<p class="w-full text-xs text-destructive">
+							Enter up to {formatMinutes(DAILY_TARGET_MINUTES)}, e.g. 2h or 1h 30m.
+						</p>
+					{/if}
+				</form>
+			{/if}
+		</div>
 	</Card.Content>
 </Card.Root>
